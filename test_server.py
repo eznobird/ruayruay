@@ -45,6 +45,11 @@ def main():
     guard = 0
     while guard < 100:
         guard += 1
+        table = server.TABLES[code]
+        if table.awaiting_runout:
+            table.runout_tick()
+            a.get_received(); b.get_received()
+            continue
         sa, _ = get_states(a) or (sa, None)
         # refresh both
         cur = None

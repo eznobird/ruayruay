@@ -101,14 +101,21 @@ def _eval_five(cards: tuple[int, ...]):
     return (HIGH_CARD, *ranks)
 
 
-def evaluate_seven(cards: list[int]):
-    """Return the best 5-card score tuple from 5, 6, or 7 cards."""
-    best = None
+def best_five(cards: list[int]):
+    """Return (score_tuple, [the 5 cards]) for the best hand in 5-7 cards."""
+    best_score = None
+    best_combo = None
     for combo in combinations(cards, 5):
         score = _eval_five(combo)
-        if best is None or score > best:
-            best = score
-    return best
+        if best_score is None or score > best_score:
+            best_score = score
+            best_combo = combo
+    return best_score, list(best_combo)
+
+
+def evaluate_seven(cards: list[int]):
+    """Return the best 5-card score tuple from 5, 6, or 7 cards."""
+    return best_five(cards)[0]
 
 
 def category_name(score) -> str:

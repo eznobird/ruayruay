@@ -73,6 +73,9 @@ def test_history_archives_with_proof():
     guard = 0
     while t.street != IDLE and guard < 200:
         guard += 1
+        if t.awaiting_runout:
+            t.runout_tick()
+            continue
         p = t.players[t.to_act]
         to_call = t.current_bet - p.street_bet
         t.act(p.sid, "call" if to_call > 0 else "check")
@@ -94,7 +97,84 @@ def test_config_passthrough():
     print("config passthrough: OK")
 
 
+def test_allin_runout():
+    """Two players all-in preflop should defer to a paced runout: flop, turn,
+    river revealed one step at a time, then showdown."""
+    from poker.game import PREFLOP
+    t = fresh(2, start_stack=100)
+    t.start_hand()
+    # Drive both all-in preflop.
+    guard = 0
+    while not t.awaiting_runout and t.street == PREFLOP and guard < 10:
+        guard += 1
+        p = t.players[t.to_act]
+        t.act(p.sid, "raise", p.street_bet + p.chips)   # shove
+    assert t.awaiting_runout, "all-in preflop should begin a runout"
+    assert t.to_act is None and len(t.board) == 0, "runout must not deal instantly"
+    # Reveal streets one tick at a time.
+    t.runout_tick(); assert len(t.board) == 3, "first tick reveals the flop"
+    t.runout_tick(); assert len(t.board) == 4, "second tick reveals the turn"
+    t.runout_tick(); assert len(t.board) == 5, "third tick reveals the river"
+    assert t.awaiting_runout, "still awaiting the showdown tick"
+    more = t.runout_tick()
+    assert more is False and t.street == IDLE, "final tick resolves the showdown"
+    assert sum(p.chips for p in t.players.values()) == 200, "chips conserved through runout"
+    # Winner display carries the 5 best cards.
+    winners = t.last_result["winners"]
+    assert winners and "best" in winners[0] and len(winners[0]["best"]) == 5
+    print("all-in runout + best-cards: OK  (winner: %s with %s)"
+          % (winners[0]["name"], winners[0]["hand"]))
+
+
+def test_leave_midhand_conserves_pot():
+    """A player leaving mid-hand forfeits only their uncommitted stack; their
+    already-committed chips stay in the pot for the winner."""
+    from poker.game import IDLE
+    n, stack = 3, 1000
+    t = fresh(n, start_stack=stack)
+    t.start_hand()
+    initial = n * stack
+    # Pick an in-hand player who isn't the one to act, and remove them.
+    victim = next(p for s, p in t.players.items()
+                  if p.in_hand and s != t.to_act)
+    victim_leftover = victim.chips           # what leaves the table with them
+    t.remove(victim.sid)
+    assert victim.leaving and victim.folded, "mid-hand leave should defer + fold"
+    assert victim.seat in t.players, "seat kept until the hand ends"
+    # Play the rest out (call/check).
+    guard = 0
+    while t.street != IDLE and guard < 200:
+        guard += 1
+        if t.awaiting_runout:
+            t.runout_tick(); continue
+        seat = t.to_act
+        if seat is None:
+            break
+        p = t.players[seat]
+        tc = t.current_bet - p.street_bet
+        t.act(p.sid, "call" if tc > 0 else "check")
+    assert all(s != victim.seat for s in t.players), "seat removed after the hand"
+    remaining = sum(p.chips for p in t.players.values())
+    assert remaining + victim_leftover == initial, \
+        f"chips lost: {remaining}+{victim_leftover} != {initial}"
+    print("leave mid-hand keeps committed chips in pot: OK")
+
+
+def test_best_five():
+    from poker.evaluator import best_five, category_name
+    def C(rank, suit):
+        return (rank - 2) + suit * 13
+    # A flush should return 5 same-suit cards.
+    score, five = best_five([C(14,3), C(10,3), C(7,3), C(4,3), C(2,3), C(9,0), C(3,1)])
+    assert category_name(score) == "Flush"
+    assert len(five) == 5 and len(set(c // 13 for c in five)) == 1, "flush best-5 all one suit"
+    print("best_five picks the right 5 cards: OK")
+
+
 if __name__ == "__main__":
+    test_best_five()
+    test_allin_runout()
+    test_leave_midhand_conserves_pot()
     test_reconnect()
     test_timer_autoact()
     test_away_excludes()

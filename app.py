@@ -46,6 +46,9 @@ CLEANUP: dict[str, threading.Timer] = {}   # room_code -> pending empty-room rem
 # How long an all-disconnected room is kept alive so players can reconnect.
 ROOM_GRACE_SECONDS = 120
 
+# Seconds between revealed streets during an all-in runout animation.
+RUNOUT_DELAY = 2.0
+
 
 def _cancel_cleanup(room: str):
     t = CLEANUP.pop(room, None)
@@ -109,7 +112,37 @@ def _on_timeout(room: str, epoch: int):
         if table.turn_epoch != epoch:
             return                      # a real action already advanced play
         if table.auto_act():
-            _arm_timer(table)
+            _post_action(table)
+    _broadcast(table)
+
+
+def _post_action(table: Table):
+    """Called under the table lock after any state change: either kick off the
+    all-in runout animation or arm the normal turn timer."""
+    if table.awaiting_runout:
+        _schedule_runout(table)
+    else:
+        _arm_timer(table)
+
+
+def _schedule_runout(table: Table):
+    old = TIMERS.pop(table.room_code, None)
+    if old:
+        old.cancel()
+    timer = threading.Timer(RUNOUT_DELAY, _runout_step, args=(table.room_code,))
+    timer.daemon = True
+    TIMERS[table.room_code] = timer
+    timer.start()
+
+
+def _runout_step(room: str):
+    table = TABLES.get(room)
+    if not table:
+        return
+    with table.lock:
+        more = table.runout_tick()
+        if more:
+            _schedule_runout(table)     # reveal the next street after RUNOUT_DELAY
     _broadcast(table)
 
 
@@ -266,7 +299,7 @@ def on_start(_data=None):
         except ValueError as e:
             socketio.emit("error_msg", {"message": str(e)}, to=request.sid)
             return
-        _arm_timer(table)
+        _post_action(table)
     _broadcast(table)
 
 
@@ -283,7 +316,7 @@ def on_action(data):
         except ValueError as e:
             socketio.emit("error_msg", {"message": str(e)}, to=request.sid)
             return
-        _arm_timer(table)
+        _post_action(table)
     _broadcast(table)
 
 
@@ -295,7 +328,7 @@ def on_next(_data=None):
     with table.lock:
         if table.can_start():
             table.start_hand()
-            _arm_timer(table)
+            _post_action(table)
     _broadcast(table)
 
 

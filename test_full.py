@@ -13,6 +13,9 @@ def play_hand_to_end(table, clients_by_seat):
     guard = 0
     while table.street not in ("idle", "showdown") and guard < 200:
         guard += 1
+        if table.awaiting_runout:
+            table.runout_tick()
+            continue
         seat = table.to_act
         if seat is None:
             break

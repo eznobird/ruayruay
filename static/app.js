@@ -8,6 +8,8 @@ let LAST_PROOF = null;
 let CUR_ROOM = null;
 let CUR_TOKEN = null;
 let timerRAF = null;
+let WIN_SET = new Set();     // card ints that make up the winning hand(s)
+let prevBoardLen = 0;        // to animate only newly-revealed board cards
 
 const $ = (id) => document.getElementById(id);
 const RANKS = "23456789TJQKA";
@@ -22,22 +24,28 @@ const SEAT_POS = [
   { x: 30, y: 90 }, { x: 30, y: 10 }, { x: 70, y: 10 },
 ];
 
-function cardHtml(card, small) {
+// Ten shows as "10", not "T".
+function rankDisp(r) { return r === "T" ? "10" : r; }
+
+function cardHtml(card, small, win) {
   if (card === null || card === undefined) {
     return `<div class="pcard back ${small ? "small" : ""}"></div>`;
   }
-  const rank = RANKS[card % 13];
+  const rank = rankDisp(RANKS[card % 13]);
   const suitIdx = Math.floor(card / 13);
-  const red = RED.has(suitIdx) ? "red" : "";
-  return `<div class="pcard ${red} ${small ? "small" : ""}">${rank}${SUITS[suitIdx]}</div>`;
+  const cls = [
+    "pcard", RED.has(suitIdx) ? "red" : "",
+    small ? "small" : "", rank === "10" ? "ten" : "", win ? "win" : "",
+  ].filter(Boolean).join(" ");
+  return `<div class="${cls}">${rank}${SUITS[suitIdx]}</div>`;
 }
 
 // Parse a "As"/"Td" string from /history into a display card.
 function cardStrHtml(s) {
-  const r = s[0], su = s[1];
+  const r = rankDisp(s[0]), su = s[1];
   const red = (su === "d" || su === "h") ? "red" : "";
   const sym = { c: "♣", d: "♦", h: "♥", s: "♠" }[su] || su;
-  return `<div class="pcard small ${red}">${r}${sym}</div>`;
+  return `<div class="pcard small ${red} ${r === "10" ? "ten" : ""}">${r}${sym}</div>`;
 }
 
 function toast(msg) {
@@ -119,7 +127,8 @@ async function runVerify(proof, outEl) {
       (data.authentic ? "✅ Signature AUTHENTIC (random.org confirmed)\n"
                       : "❌ Signature NOT authentic\n") +
       "\nDeck order re-derived from the signed integers:\n" +
-      data.derived_deck.join(" ") + "\n\n" + data.note;
+      data.derived_deck.map((c) => (c[0] === "T" ? "10" + c.slice(1) : c)).join(" ") +
+      "\n\n" + data.note;
   } catch (e) {
     outEl.textContent = "Error: " + e;
   }
@@ -147,7 +156,8 @@ async function openHistory() {
       el.className = "hist-item";
       const board = h.board.map(cardStrHtml).join("");
       const winners = h.winners.map((w) => `${escapeHtml(w.name)} +${w.amount}${w.hand ? " (" + w.hand + ")" : ""}`).join(", ");
-      const shown = h.shown.map((s) => `${escapeHtml(s.name)}: ${s.hole.join(" ")}`).join(" · ");
+      const shown = h.shown.map((s) => `${escapeHtml(s.name)}: ` +
+        s.hole.map((c) => (c[0] === "T" ? "10" + c.slice(1) : c)).join(" ")).join(" · ");
       const badge = h.verified
         ? '<span class="badge verified">🔒 signed</span>'
         : '<span class="badge unverified">⚠ unverified</span>';
@@ -197,13 +207,25 @@ function render(s) {
   $("handInfo").textContent = s.hand_no
     ? `Hand #${s.hand_no} · blinds ${s.blinds.sb}/${s.blinds.bb}`
     : `Blinds ${s.blinds.sb}/${s.blinds.bb} · ${s.max_seats} seats`;
+  WIN_SET = computeWinSet(s);
   renderShuffleBadge(s);
   renderSeats(s);
   renderBoard(s);
+  renderShowdown(s);
   renderControls(s);
   renderTimer(s);
   renderLog(s);
   renderFairness(s);
+}
+
+// Cards forming the winning hand(s), highlighted at showdown.
+function computeWinSet(s) {
+  const set = new Set();
+  const lr = s.last_result;
+  if (lr && s.street === "idle" && lr.type === "showdown") {
+    (lr.winners || []).forEach((w) => (w.best || []).forEach((c) => set.add(c)));
+  }
+  return set;
 }
 
 function renderShuffleBadge(s) {
@@ -236,6 +258,7 @@ function renderSeats(s) {
 
     let holeCards = null;
     if (isYou && s.you.hole && s.you.hole.length) holeCards = s.you.hole;
+    else if (p.hole) holeCards = p.hole;              // revealed during all-in runout
     else if (s.last_result && s.last_result.shown) {
       const shown = s.last_result.shown.find((x) => x.seat === seat);
       if (shown) holeCards = shown.hole;
@@ -243,8 +266,9 @@ function renderSeats(s) {
 
     let holeHtml = "";
     if (p.in_hand && !p.folded) {
-      holeHtml = holeCards ? holeCards.map((c) => cardHtml(c, true)).join("")
-                           : cardHtml(null, true) + cardHtml(null, true);
+      holeHtml = holeCards
+        ? holeCards.map((c) => cardHtml(c, true, WIN_SET.has(c))).join("")
+        : cardHtml(null, true) + cardHtml(null, true);
     }
 
     const tags = [];
@@ -266,9 +290,33 @@ function renderSeats(s) {
 }
 
 function renderBoard(s) {
-  $("board").innerHTML = (s.board || []).map((c) => cardHtml(c, false)).join("");
+  const board = s.board || [];
+  // Reset the "new card" baseline when a fresh hand clears the board.
+  if (board.length < prevBoardLen) prevBoardLen = 0;
+  $("board").innerHTML = board.map((c, i) => {
+    const html = cardHtml(c, false, WIN_SET.has(c));
+    // Animate cards that appeared since the last render (the runout reveal).
+    return i >= prevBoardLen ? html.replace("pcard", "pcard deal") : html;
+  }).join("");
+  prevBoardLen = board.length;
   $("pot").textContent = s.pot ? "Pot: " + s.pot : "";
-  $("street").textContent = s.street === "idle" ? "waiting" : s.street;
+  $("street").textContent = s.awaiting_runout
+    ? `${s.street} · ALL IN — running it out`
+    : (s.street === "idle" ? "waiting" : s.street);
+}
+
+function renderShowdown(s) {
+  const banner = $("showdownBanner");
+  const lr = s.last_result;
+  if (lr && s.street === "idle" && lr.winners && lr.winners.length) {
+    const parts = lr.winners.map((w) =>
+      `<b>${escapeHtml(w.name)}</b> wins <b>${w.amount}</b>` +
+      (w.hand ? ` with <b>${escapeHtml(w.hand)}</b>` : ""));
+    banner.innerHTML = "🏆 " + parts.join(" &nbsp;·&nbsp; ");
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
 }
 
 function renderControls(s) {

@@ -26,9 +26,15 @@ def card_str(card: int) -> str:
     return RANKS[rank_of(card)] + SUITS[suit_of(card)]
 
 
+def rank_label(card: int) -> str:
+    """Human display rank: Ten shows as '10' (not 'T')."""
+    r = RANKS[rank_of(card)]
+    return "10" if r == "T" else r
+
+
 def card_pretty(card: int) -> str:
-    """e.g. 'A♠'."""
-    return RANKS[rank_of(card)] + SUIT_SYMBOLS[SUITS[suit_of(card)]]
+    """e.g. 'A♠', '10♦'."""
+    return rank_label(card) + SUIT_SYMBOLS[SUITS[suit_of(card)]]
 
 
 def full_deck() -> list[int]:

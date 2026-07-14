@@ -40,6 +40,9 @@ def play_random_hand(seed_players=3):
     import random
     while t.street != IDLE and steps < 500:
         steps += 1
+        if t.awaiting_runout:
+            t.runout_tick()
+            continue
         seat = t.to_act
         if seat is None:
             break
@@ -79,6 +82,9 @@ def test_chip_conservation():
             steps = 0
             while t.street != IDLE and steps < 500:
                 steps += 1
+                if t.awaiting_runout:
+                    t.runout_tick()
+                    continue
                 seat = t.to_act
                 if seat is None:
                     break

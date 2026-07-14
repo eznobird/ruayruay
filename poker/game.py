@@ -26,7 +26,7 @@ import secrets
 import threading
 import time
 
-from .evaluator import evaluate_seven, category_name
+from .evaluator import evaluate_seven, best_five, category_name
 from .cards import card_pretty
 from . import rng
 
@@ -53,6 +53,7 @@ class Player:
         self.away_auto = False      # away was set automatically (by a disconnect)
         self.wait_next = False      # newcomer: skip the hand already in progress
         self.auto_rebuy = False     # top back up to a full stack when busted
+        self.leaving = False        # left mid-hand: remove the seat once it ends
         self.connected = True
 
     def reset_for_hand(self):
@@ -96,6 +97,10 @@ class Table:
         self.turn_epoch = 0
         self.act_deadline: float | None = None
         self.lock = threading.Lock()           # guards mutations (timer vs socket)
+
+        # All-in runout: when no more betting is possible but the board isn't
+        # complete, app.py reveals the remaining streets one at a time.
+        self.awaiting_runout = False
 
     # ---- logging ---------------------------------------------------------
     def _logline(self, msg: str):
@@ -155,13 +160,19 @@ class Table:
         p = self.find(sid)
         if not p:
             return
-        was_actor = (p.seat == self.to_act and self.street not in (IDLE, SHOWDOWN))
-        if p.in_hand and not p.folded and self.street not in (IDLE, SHOWDOWN):
+        # In a live hand: fold them but keep their committed chips in the pot.
+        # The seat is deleted only when the hand finishes (see _sweep_leaving).
+        if p.in_hand and self.street not in (IDLE, SHOWDOWN):
+            was_actor = (p.seat == self.to_act)
             p.folded = True
+            p.leaving = True
+            p.connected = False
+            self._logline(f"{p.name} left (folded)")
+            if was_actor:
+                self._advance_after_action()
+            return
         self._logline(f"{p.name} left the table")
         del self.players[p.seat]
-        if was_actor:
-            self._advance_after_action()
 
     def _occupied_order(self, start_after: int) -> list[int]:
         """Seats in clockwise order starting just after `start_after`."""
@@ -198,6 +209,7 @@ class Table:
         self.hand_no += 1
         self.board = []
         self.last_result = None
+        self.awaiting_runout = False
 
         # Shuffle (provably fair when a random.org key is configured).
         shuffle = rng.shuffle_deck(self.api_key)
@@ -237,6 +249,10 @@ class Table:
 
         self.street = PREFLOP
         self._set_to_act(self._first_actor(first_to_act))
+        if self.to_act is None:
+            # Everyone is already all-in from the blinds — nobody can act, so
+            # resolve the (empty) betting round straight into a runout/showdown.
+            self._advance_after_action()
 
     def _next_seat_in(self, after: int, seats: list[int]) -> int:
         for i in range(1, self.max_seats + 1):
@@ -355,15 +371,22 @@ class Table:
         add = target - p.street_bet
         if add <= 0:
             raise ValueError("raise must increase your bet")
+
+        # Was this at least a full min-raise? (checked BEFORE we mutate min_raise)
+        full_raise = raise_amount >= self.min_raise
         self._commit(p, add)
 
         if target > self.current_bet:
-            if raise_amount >= self.min_raise:
-                self.min_raise = raise_amount
             self.current_bet = target
-            for other in self.players.values():
-                if other.in_hand and not other.folded and not other.all_in and other is not p:
-                    other.acted = False
+            if full_raise:
+                # A complete raise re-opens the action for everyone still in.
+                self.min_raise = raise_amount
+                for other in self.players.values():
+                    if other.in_hand and not other.folded and not other.all_in and other is not p:
+                        other.acted = False
+            # A short (incomplete) all-in does NOT re-open betting: players who
+            # already acted don't get to re-raise, but anyone who now owes chips
+            # is still prompted because their street_bet != current_bet.
             verb = "raises to" if to_call > 0 else "bets"
             self._logline(f"{p.name} {verb} {target}" + (" (all-in)" if is_all_in else ""))
         else:
@@ -391,7 +414,12 @@ class Table:
             self._end_hand_no_showdown()
             return
         if self._round_complete():
-            self._next_street()
+            if len(self._can_act()) <= 1:
+                # No more betting possible: hand the remaining board to the
+                # runout ticker (app.py reveals streets one at a time).
+                self._begin_runout()
+            else:
+                self._next_street()
             return
         self._set_to_act(self._next_actor())
 
@@ -412,31 +440,52 @@ class Table:
         self.min_raise = self.big_blind
 
     def _next_street(self):
-        run_out = len(self._can_act()) <= 1
-        while True:
-            if self.street == PREFLOP:
-                self._reset_street_bets()
-                self.board += [self._draw(), self._draw(), self._draw()]
-                self.street = FLOP
-                self._logline("Flop: " + " ".join(card_pretty(c) for c in self.board))
-            elif self.street == FLOP:
-                self._reset_street_bets()
-                self.board.append(self._draw())
-                self.street = TURN
-                self._logline("Turn: " + card_pretty(self.board[-1]))
-            elif self.street == TURN:
-                self._reset_street_bets()
-                self.board.append(self._draw())
-                self.street = RIVER
-                self._logline("River: " + card_pretty(self.board[-1]))
-            elif self.street == RIVER:
-                self._go_to_showdown()
-                return
+        """Advance exactly one street when betting continues (players can act)."""
+        self._deal_one_street()
+        if self.street == SHOWDOWN or self.street == IDLE:
+            return
+        self._set_to_act(self._first_actor(self._occupied_order(self.button)[0]))
 
-            if not run_out:
-                self._set_to_act(self._first_actor(self._occupied_order(self.button)[0]))
-                return
-            # run_out: keep dealing streets automatically until showdown.
+    def _deal_one_street(self):
+        """Deal the next community card(s); go to showdown after the river."""
+        if self.street == PREFLOP:
+            self._reset_street_bets()
+            self.board += [self._draw(), self._draw(), self._draw()]
+            self.street = FLOP
+            self._logline("Flop: " + " ".join(card_pretty(c) for c in self.board))
+        elif self.street == FLOP:
+            self._reset_street_bets()
+            self.board.append(self._draw())
+            self.street = TURN
+            self._logline("Turn: " + card_pretty(self.board[-1]))
+        elif self.street == TURN:
+            self._reset_street_bets()
+            self.board.append(self._draw())
+            self.street = RIVER
+            self._logline("River: " + card_pretty(self.board[-1]))
+        elif self.street == RIVER:
+            self._go_to_showdown()
+
+    # ---- all-in runout (paced by app.py) --------------------------------
+    def _begin_runout(self):
+        """Betting is done but the board isn't complete. Freeze action and let
+        the runout ticker reveal the rest of the board one street at a time."""
+        self.awaiting_runout = True
+        self._reset_street_bets()
+        self.to_act = None
+        self.act_deadline = None
+        self.turn_epoch += 1        # invalidate any pending action timer
+
+    def runout_tick(self) -> bool:
+        """Reveal the next runout step. Returns True if another step follows."""
+        if not self.awaiting_runout:
+            return False
+        if len(self.board) >= 5:
+            self.awaiting_runout = False
+            self._go_to_showdown()
+            return False
+        self._deal_one_street()
+        return True
 
     # ---- resolution ------------------------------------------------------
     def _build_side_pots(self):
@@ -477,10 +526,13 @@ class Table:
 
     def _go_to_showdown(self):
         self.street = SHOWDOWN
+        self.awaiting_runout = False
         pots = self._build_side_pots()
         contenders = self._still_in()
 
-        scores = {p.seat: evaluate_seven(p.hole + self.board) for p in contenders}
+        evals = {p.seat: best_five(p.hole + self.board) for p in contenders}
+        scores = {seat: v[0] for seat, v in evals.items()}
+        best_cards = {seat: v[1] for seat, v in evals.items()}
 
         payouts: dict[int, int] = {p.seat: 0 for p in self.players.values()}
         pot_results = []
@@ -509,12 +561,14 @@ class Table:
         shown = [{
             "seat": p.seat, "name": p.name, "hole": list(p.hole),
             "hand": category_name(scores[p.seat]), "won": payouts.get(p.seat, 0),
+            "best": best_cards[p.seat],
         } for p in contenders]
 
         winners_list = [
             {"seat": s, "name": self.players[s].name, "amount": a,
              "hand": category_name(scores[s]) if s in scores else None,
-             "hole": list(self.players[s].hole)}
+             "hole": list(self.players[s].hole),
+             "best": best_cards.get(s, [])}
             for s, a in payouts.items() if a > 0
         ]
         for w in winners_list:
@@ -534,6 +588,13 @@ class Table:
         self.street = IDLE
         self._set_to_act(None)
         self._archive_hand()
+        self._sweep_leaving()
+
+    def _sweep_leaving(self):
+        """Delete seats of players who left during the hand, now that pots are
+        settled and their committed chips have been distributed."""
+        for seat in [s for s, p in self.players.items() if p.leaving]:
+            del self.players[seat]
 
     def _archive_hand(self):
         if not self.last_result:
@@ -580,7 +641,11 @@ class Table:
             if not p:
                 seats.append(None)
                 continue
-            hole = list(p.hole) if (viewer and viewer.seat == s) else None
+            # Reveal own cards always; reveal everyone still in during an
+            # all-in runout so the suspense is visible.
+            reveal = (viewer and viewer.seat == s) or \
+                     (self.awaiting_runout and p.in_hand and not p.folded)
+            hole = list(p.hole) if reveal else None
             seats.append({
                 "seat": s,
                 "name": p.name,
@@ -619,6 +684,7 @@ class Table:
         return {
             "room": self.room_code,
             "street": self.street,
+            "awaiting_runout": self.awaiting_runout,
             "board": list(self.board),
             "pot": total_pot,
             "current_bet": self.current_bet,
