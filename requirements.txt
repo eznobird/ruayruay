@@ -1,0 +1,4 @@
+Flask>=3.0
+Flask-SocketIO>=5.3
+python-dotenv>=1.0
+simple-websocket>=1.0

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PokerFair — provably-fair Texas Hold'em</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Lobby -->
+    <section id="lobby" class="card">
+      <h1>♠ PokerFair</h1>
+      <p class="tag">Provably-fair Texas Hold'em · shuffled by random.org · play money</p>
+      <label>Your name
+        <input id="name" maxlength="16" placeholder="e.g. Alex" />
+      </label>
+
+      <details id="advanced">
+        <summary>Table options (when creating)</summary>
+        <div class="opts">
+          <label>Seats
+            <select id="optSeats">
+              <option>2</option><option>3</option><option>4</option>
+              <option selected>6</option><option>8</option><option>9</option>
+            </select>
+          </label>
+          <label>Small blind <input id="optSb" type="number" value="5" min="1" /></label>
+          <label>Big blind <input id="optBb" type="number" value="10" min="2" /></label>
+          <label>Starting stack <input id="optStack" type="number" value="1000" min="20" /></label>
+          <label>Turn timer (s) <input id="optTurn" type="number" value="30" min="10" max="120" /></label>
+        </div>
+      </details>
+
+      <div class="row">
+        <button id="createBtn" class="primary">Create table</button>
+      </div>
+      <div class="divider">or join a table</div>
+      <div class="row">
+        <input id="roomCode" maxlength="4" placeholder="CODE" class="code" />
+        <button id="joinBtn">Join</button>
+      </div>
+      <p class="fairness-note">
+        {% if has_key %}
+          🔒 This server has a random.org key — hands are cryptographically signed and verifiable.
+        {% else %}
+          ⚠ No random.org key set on the server — shuffles use secure local RNG and are labeled UNVERIFIED. Add a key in <code>.env</code> to enable provable fairness.
+        {% endif %}
+      </p>
+    </section>
+
+    <!-- Table -->
+    <section id="table" class="hidden">
+      <header class="topbar">
+        <div>Table <span id="roomLabel" class="pill"></span></div>
+        <div id="handInfo" class="muted"></div>
+        <div class="topbar-right">
+          <div id="shuffleBadge" class="badge"></div>
+          <button id="historyBtn" class="mini">History</button>
+          <button id="leaveBtn" class="mini danger">Leave</button>
+        </div>
+      </header>
+
+      <div class="felt">
+        <div id="seats"></div>
+        <div class="center">
+          <div id="board" class="board"></div>
+          <div id="pot" class="pot"></div>
+          <div id="street" class="street"></div>
+        </div>
+      </div>
+
+      <div id="timerWrap" class="timer-wrap hidden">
+        <div id="timerBar" class="timer-bar"></div>
+      </div>
+
+      <div id="controls" class="controls">
+        <button id="startBtn" class="primary hidden">Deal hand</button>
+        <button id="nextBtn" class="primary hidden">Next hand</button>
+        <button id="rebuyBtn" class="hidden">Rebuy</button>
+        <button id="awayBtn" class="hidden">Sit out</button>
+        <label id="autoRebuyLabel" class="toggle hidden">
+          <input type="checkbox" id="autoRebuyChk" /> Auto-rebuy
+        </label>
+        <div id="actionBar" class="hidden">
+          <button data-act="fold" class="danger">Fold</button>
+          <button data-act="check">Check</button>
+          <button data-act="call">Call</button>
+          <div class="raise-group">
+            <input id="raiseAmt" type="number" />
+            <input id="raiseSlider" type="range" />
+            <button data-act="raise" class="primary" id="raiseBtn">Raise</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="lower">
+        <div id="log" class="log"></div>
+        <div id="fairness" class="fairness card">
+          <h3>Fairness</h3>
+          <div id="fairnessBody" class="muted">No hand played yet.</div>
+          <button id="verifyBtn" class="hidden">Verify last shuffle</button>
+          <pre id="verifyOut" class="verify-out hidden"></pre>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- History modal -->
+  <div id="historyModal" class="modal hidden">
+    <div class="modal-body card">
+      <div class="modal-head">
+        <h3>Hand history &amp; fairness archive</h3>
+        <button id="historyClose" class="mini">✕</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
