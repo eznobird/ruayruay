@@ -160,6 +160,63 @@ def test_leave_midhand_conserves_pot():
     print("leave mid-hand keeps committed chips in pot: OK")
 
 
+def test_net_pl():
+    t = fresh(2, start_stack=1000)
+    p = t.players[0]
+    assert p.chips - p.buyin == 0, "starts even"
+    p.chips = 800
+    assert p.chips - p.buyin == -200, "down 200"
+    p.chips = 0
+    t.rebuy(p.sid)
+    assert p.chips == 1000 and p.buyin == 2000
+    assert p.chips - p.buyin == -1000, "rebuy keeps you down your net loss"
+    print("net P/L tracking: OK")
+
+
+def test_owner_approved_buyin():
+    t = fresh(2, start_stack=1000)     # P0 seated first -> owner
+    owner, other = t.players[0], t.players[1]
+    assert t.is_owner(owner.sid) and not t.is_owner(other.sid)
+
+    # Non-owner request is held pending until the owner approves.
+    other.chips = 200
+    t.request_buyin(other.sid, 800)
+    assert t.buyin_requests.get(other.seat) == 800
+    assert other.chips == 200, "chips must not change before approval"
+
+    # Someone who isn't the owner cannot approve.
+    try:
+        t.resolve_buyin(other.sid, other.seat, True)
+        assert False, "non-owner approved a buy-in"
+    except ValueError:
+        pass
+
+    # Owner approves -> chips and buy-in both increase.
+    t.resolve_buyin(owner.sid, other.seat, True)
+    assert other.chips == 1000 and other.buyin == 1800
+    assert other.seat not in t.buyin_requests
+
+    # Decline path: request then decline, no chips added.
+    t.request_buyin(other.sid, 500)
+    t.resolve_buyin(owner.sid, other.seat, False)
+    assert other.chips == 1000 and other.seat not in t.buyin_requests
+
+    # Owner's own buy-in is self-approved immediately.
+    t.request_buyin(owner.sid, 300)
+    assert owner.chips == 1300 and owner.seat not in t.buyin_requests
+    print("owner-approved custom buy-in: OK")
+
+
+def test_owner_reassign_on_leave():
+    t = fresh(3)
+    first = t.players[0]
+    assert t.owner_token == first.token
+    t.remove(first.sid)                # owner leaves between hands
+    assert t.owner_token is not None and t.owner_token != first.token
+    assert any(p.token == t.owner_token for p in t.players.values())
+    print("owner reassigned when owner leaves: OK")
+
+
 def test_best_five():
     from poker.evaluator import best_five, category_name
     def C(rank, suit):
@@ -172,6 +229,9 @@ def test_best_five():
 
 
 if __name__ == "__main__":
+    test_owner_approved_buyin()
+    test_owner_reassign_on_leave()
+    test_net_pl()
     test_best_five()
     test_allin_runout()
     test_leave_midhand_conserves_pot()

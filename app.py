@@ -362,6 +362,37 @@ def on_rebuy(_data=None):
     _broadcast(table)
 
 
+@socketio.on("request_buyin")
+def on_request_buyin(data):
+    table = _table_for(request.sid)
+    if not table:
+        return
+    amount = int((data or {}).get("amount", 0) or 0)
+    with table.lock:
+        try:
+            table.request_buyin(request.sid, amount)
+        except ValueError as e:
+            socketio.emit("error_msg", {"message": str(e)}, to=request.sid)
+            return
+    _broadcast(table)
+
+
+@socketio.on("resolve_buyin")
+def on_resolve_buyin(data):
+    table = _table_for(request.sid)
+    if not table:
+        return
+    seat = int((data or {}).get("seat", -1))
+    approve = bool((data or {}).get("approve"))
+    with table.lock:
+        try:
+            table.resolve_buyin(request.sid, seat, approve)
+        except ValueError as e:
+            socketio.emit("error_msg", {"message": str(e)}, to=request.sid)
+            return
+    _broadcast(table)
+
+
 @socketio.on("leave")
 def on_leave(_data=None):
     _drop(request.sid, permanent=True)

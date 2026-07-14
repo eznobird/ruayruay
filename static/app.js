@@ -86,7 +86,12 @@ $("roomCode").addEventListener("keydown", (e) => { if (e.key === "Enter") $("joi
 /* ---- table buttons ---- */
 $("startBtn").onclick = () => socket.emit("start_hand");
 $("nextBtn").onclick = () => socket.emit("next_hand");
-$("rebuyBtn").onclick = () => socket.emit("rebuy");
+$("buyinBtn").onclick = () => {
+  const amount = parseInt($("buyinAmt").value, 10) || 0;
+  if (amount <= 0) { toast("Enter a buy-in amount"); return; }
+  socket.emit("request_buyin", { amount });
+  $("buyinAmt").value = "";
+};
 $("awayBtn").onclick = () => {
   const goingAway = !(STATE && STATE.you && STATE.you.away);
   socket.emit("set_away", { value: goingAway });
@@ -209,9 +214,11 @@ function render(s) {
     : `Blinds ${s.blinds.sb}/${s.blinds.bb} · ${s.max_seats} seats`;
   WIN_SET = computeWinSet(s);
   renderShuffleBadge(s);
+  renderNet(s);
   renderSeats(s);
   renderBoard(s);
   renderShowdown(s);
+  renderBuyinRequests(s);
   renderControls(s);
   renderTimer(s);
   renderLog(s);
@@ -226,6 +233,20 @@ function computeWinSet(s) {
     (lr.winners || []).forEach((w) => (w.best || []).forEach((c) => set.add(c)));
   }
   return set;
+}
+
+function fmtNet(n) { return (n > 0 ? "+" : "") + n; }
+
+function renderNet(s) {
+  const el = $("youNet");
+  if (s.you) {
+    const n = s.you.net || 0;
+    el.textContent = `Session ${fmtNet(n)}`;
+    el.className = "stat-pill " + (n > 0 ? "up" : n < 0 ? "down" : "even");
+    el.classList.remove("hidden");
+  } else {
+    el.classList.add("hidden");
+  }
 }
 
 function renderShuffleBadge(s) {
@@ -272,6 +293,7 @@ function renderSeats(s) {
     }
 
     const tags = [];
+    if (p.is_owner) tags.push('<span class="chip-tag owner">👑</span>');
     if (p.is_button) tags.push('<span class="chip-tag btn">D</span>');
     if (isYou) tags.push('<span class="chip-tag you">YOU</span>');
     if (p.all_in) tags.push('<span class="chip-tag allin">ALL-IN</span>');
@@ -279,10 +301,12 @@ function renderSeats(s) {
     else if (p.away && !p.in_hand) tags.push('<span class="chip-tag">away</span>');
     if (p.busted) tags.push('<span class="chip-tag">busted</span>');
 
+    const net = p.net || 0;
+    const netCls = net > 0 ? "up" : net < 0 ? "down" : "even";
     el.innerHTML = `
       <div class="pname">${escapeHtml(p.name)}</div>
       <div class="phole">${holeHtml}</div>
-      <div class="pchips">${p.chips}</div>
+      <div class="pchips">${p.chips}<span class="pnet ${netCls}">${fmtNet(net)}</span></div>
       <div class="pbet">${p.street_bet ? "bet " + p.street_bet : ""}</div>
       <div class="tags">${tags.join("")}</div>`;
     container.appendChild(el);
@@ -319,6 +343,30 @@ function renderShowdown(s) {
   }
 }
 
+// Owner-only: list of pending buy-in requests with Approve / Decline.
+function renderBuyinRequests(s) {
+  const box = $("buyinRequests");
+  const reqs = (s.you && s.you.is_owner) ? (s.buyin_requests || []) : [];
+  if (!reqs.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+  box.classList.remove("hidden");
+  box.innerHTML =
+    `<div class="br-title">Buy-in requests</div>` +
+    reqs.map((r) => `
+      <div class="br-row">
+        <span><b>${escapeHtml(r.name)}</b> wants to buy in for <b>${r.amount}</b></span>
+        <span class="br-actions">
+          <button class="mini primary" data-approve="${r.seat}">Approve</button>
+          <button class="mini ghost-danger" data-decline="${r.seat}">Decline</button>
+        </span>
+      </div>`).join("");
+  box.querySelectorAll("[data-approve]").forEach((b) => {
+    b.onclick = () => socket.emit("resolve_buyin", { seat: +b.dataset.approve, approve: true });
+  });
+  box.querySelectorAll("[data-decline]").forEach((b) => {
+    b.onclick = () => socket.emit("resolve_buyin", { seat: +b.dataset.decline, approve: false });
+  });
+}
+
 function renderControls(s) {
   const you = s.you;
   const seatedCount = s.seats.filter(Boolean).length;
@@ -326,13 +374,23 @@ function renderControls(s) {
   $("startBtn").classList.toggle("hidden", !(canDeal && s.hand_no === 0));
   $("nextBtn").classList.toggle("hidden", !(canDeal && s.hand_no > 0));
 
-  // Away / auto-rebuy / rebuy.
+  // Away / auto-rebuy.
   const awayBtn = $("awayBtn");
   awayBtn.classList.toggle("hidden", !you);
   if (you) awayBtn.textContent = you.away ? "I'm back" : "Sit out";
   $("autoRebuyLabel").classList.toggle("hidden", !you);
   if (you) $("autoRebuyChk").checked = !!you.auto_rebuy;
-  $("rebuyBtn").classList.toggle("hidden", !(you && you.busted));
+
+  // Custom buy-in (owner-approved). Owners are auto-approved server-side.
+  const pending = you && you.pending_buyin;
+  $("buyinGroup").classList.toggle("hidden", !you || !!pending);
+  const pendEl = $("buyinPending");
+  if (pending) {
+    pendEl.textContent = `Buy-in of ${pending} pending owner approval…`;
+    pendEl.classList.remove("hidden");
+  } else {
+    pendEl.classList.add("hidden");
+  }
 
   const bar = $("actionBar");
   const canAct = you && you.can_act;

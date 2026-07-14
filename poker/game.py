@@ -42,6 +42,7 @@ class Player:
         self.name = name
         self.seat = seat
         self.chips = chips
+        self.buyin = chips          # total ever bought in; net P/L = chips - buyin
         self.hole: list[int] = []
         self.folded = False
         self.all_in = False
@@ -102,6 +103,11 @@ class Table:
         # complete, app.py reveals the remaining streets one at a time.
         self.awaiting_runout = False
 
+        # Room ownership + buy-in approvals. The creator owns the room; any
+        # custom buy-in a player requests must be approved by the owner.
+        self.owner_token: str | None = None
+        self.buyin_requests: dict[int, int] = {}   # seat -> requested amount
+
     # ---- logging ---------------------------------------------------------
     def _logline(self, msg: str):
         self.log.append(msg)
@@ -128,6 +134,8 @@ class Table:
         p = Player(sid, name, seat, self.start_stack, token)
         p.wait_next = self.street != IDLE      # newcomers wait for the next hand
         self.players[seat] = p
+        if self.owner_token is None:           # first player to sit owns the room
+            self.owner_token = token
         self._logline(f"{name} sat down in seat {seat + 1}")
         return p
 
@@ -173,6 +181,8 @@ class Table:
             return
         self._logline(f"{p.name} left the table")
         del self.players[p.seat]
+        self.buyin_requests.pop(p.seat, None)
+        self._ensure_owner()
 
     def _occupied_order(self, start_after: int) -> list[int]:
         """Seats in clockwise order starting just after `start_after`."""
@@ -197,6 +207,7 @@ class Table:
         for p in self.players.values():
             if p.chips <= 0 and p.auto_rebuy and p.connected and not p.away:
                 p.chips = self.start_stack
+                p.buyin += self.start_stack
                 self._logline(f"{p.name} auto-rebuys {self.start_stack}")
 
         if not self.can_start():
@@ -593,8 +604,12 @@ class Table:
     def _sweep_leaving(self):
         """Delete seats of players who left during the hand, now that pots are
         settled and their committed chips have been distributed."""
-        for seat in [s for s, p in self.players.items() if p.leaving]:
+        leaving = [s for s, p in self.players.items() if p.leaving]
+        for seat in leaving:
             del self.players[seat]
+            self.buyin_requests.pop(seat, None)
+        if leaving:
+            self._ensure_owner()
 
     def _archive_hand(self):
         if not self.last_result:
@@ -627,9 +642,62 @@ class Table:
         p = self.find(sid)
         if p and p.chips <= 0:
             p.chips = self.start_stack
+            p.buyin += self.start_stack
             self._logline(f"{p.name} rebuys for {self.start_stack}")
             return True
         return False
+
+    # ---- owner-approved custom buy-ins -----------------------------------
+    def is_owner(self, sid: str) -> bool:
+        p = self.find(sid)
+        return bool(p and p.token == self.owner_token)
+
+    def request_buyin(self, sid: str, amount: int):
+        """A player asks to buy in for an arbitrary amount; the owner must
+        approve it before any chips are added."""
+        p = self.find(sid)
+        if not p:
+            raise ValueError("not seated")
+        amount = int(amount)
+        if amount <= 0:
+            raise ValueError("buy-in amount must be positive")
+        if amount > 100_000_000:
+            raise ValueError("buy-in amount is too large")
+        # The owner's own buy-ins are self-approved (they control the room).
+        if p.token == self.owner_token:
+            p.chips += amount
+            p.buyin += amount
+            self._logline(f"{p.name} (owner) buys in for {amount}")
+            return
+        self.buyin_requests[p.seat] = amount
+        self._logline(f"{p.name} requests a {amount} buy-in — awaiting owner")
+
+    def resolve_buyin(self, owner_sid: str, seat: int, approve: bool):
+        owner = self.find(owner_sid)
+        if not owner or owner.token != self.owner_token:
+            raise ValueError("only the room owner can approve buy-ins")
+        if seat not in self.buyin_requests:
+            return
+        amount = self.buyin_requests.pop(seat)
+        p = self.players.get(seat)
+        if not p:
+            return
+        if approve:
+            p.chips += amount
+            p.buyin += amount
+            self._logline(f"Owner approved {p.name}'s {amount} buy-in")
+        else:
+            self._logline(f"Owner declined {p.name}'s {amount} buy-in")
+
+    def _ensure_owner(self):
+        """Reassign ownership if the current owner is no longer seated."""
+        if self.owner_token and any(p.token == self.owner_token
+                                    for p in self.players.values()):
+            return
+        remaining = sorted(self.players.values(), key=lambda p: p.seat)
+        self.owner_token = remaining[0].token if remaining else None
+        if remaining:
+            self._logline(f"{remaining[0].name} is now the room owner")
 
     # ---- serialization ---------------------------------------------------
     def public_state(self, viewer_sid: str | None = None) -> dict:
@@ -650,12 +718,14 @@ class Table:
                 "seat": s,
                 "name": p.name,
                 "chips": p.chips,
+                "net": p.chips - p.buyin,
                 "street_bet": p.street_bet,
                 "folded": p.folded,
                 "all_in": p.all_in,
                 "in_hand": p.in_hand,
                 "away": p.away,
                 "auto_rebuy": p.auto_rebuy,
+                "is_owner": p.token == self.owner_token,
                 "connected": p.connected,
                 "busted": p.chips <= 0,
                 "is_button": s == self.button,
@@ -671,6 +741,8 @@ class Table:
                 "token": viewer.token,
                 "hole": list(viewer.hole),
                 "chips": viewer.chips,
+                "net": viewer.chips - viewer.buyin,
+                "buyin": viewer.buyin,
                 "to_call": to_call,
                 "can_act": (self.to_act == viewer.seat and self.street not in (IDLE, SHOWDOWN)),
                 "current_bet": self.current_bet,
@@ -679,6 +751,8 @@ class Table:
                 "away": viewer.away,
                 "auto_rebuy": viewer.auto_rebuy,
                 "busted": viewer.chips <= 0,
+                "is_owner": viewer.token == self.owner_token,
+                "pending_buyin": self.buyin_requests.get(viewer.seat),
             }
 
         return {
@@ -702,4 +776,8 @@ class Table:
             "turn_seconds": self.turn_seconds,
             "act_deadline": self.act_deadline,
             "history_count": len(self.history),
+            "buyin_requests": [
+                {"seat": s, "name": self.players[s].name, "amount": a}
+                for s, a in self.buyin_requests.items() if s in self.players
+            ],
         }

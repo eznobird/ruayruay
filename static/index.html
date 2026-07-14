@@ -52,12 +52,16 @@
     <!-- Table -->
     <section id="table" class="hidden">
       <header class="topbar">
-        <div>Table <span id="roomLabel" class="pill"></span></div>
-        <div id="handInfo" class="muted"></div>
+        <div class="topbar-left">
+          <span class="room-label">Table</span>
+          <span id="roomLabel" class="pill"></span>
+          <span id="handInfo" class="muted"></span>
+        </div>
         <div class="topbar-right">
+          <span id="youNet" class="stat-pill hidden"></span>
           <div id="shuffleBadge" class="badge"></div>
           <button id="historyBtn" class="mini">History</button>
-          <button id="leaveBtn" class="mini danger">Leave</button>
+          <button id="leaveBtn" class="mini ghost-danger">Leave</button>
         </div>
       </header>
 
@@ -76,10 +80,16 @@
 
       <div id="showdownBanner" class="showdown-banner hidden"></div>
 
+      <div id="buyinRequests" class="buyin-requests hidden"></div>
+
       <div id="controls" class="controls">
         <button id="startBtn" class="primary hidden">Deal hand</button>
         <button id="nextBtn" class="primary hidden">Next hand</button>
-        <button id="rebuyBtn" class="hidden">Rebuy</button>
+        <div id="buyinGroup" class="buyin-group hidden">
+          <input id="buyinAmt" type="number" min="1" placeholder="Buy-in amount" />
+          <button id="buyinBtn">Request buy-in</button>
+        </div>
+        <span id="buyinPending" class="pending-note hidden"></span>
         <button id="awayBtn" class="hidden">Sit out</button>
         <label id="autoRebuyLabel" class="toggle hidden">
           <input type="checkbox" id="autoRebuyChk" /> Auto-rebuy
