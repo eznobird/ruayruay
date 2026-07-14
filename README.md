@@ -73,6 +73,33 @@ static/
   index.html app.js style.css   vanilla-JS client
 ```
 
+## Deploy to the web (Render)
+
+This is a stateful Socket.IO server (in-memory tables + turn timers), so it must
+run as a **single always-on process** — not static hosting. Steps for Render:
+
+1. Push this repo to GitHub (already done: `eznobird/ruayruay`).
+2. On https://render.com → **New +** → **Blueprint**, and select this repo.
+   Render reads `render.yaml` and sets up the service, start command, and
+   `SOCKETIO_ASYNC_MODE=gevent` automatically.
+3. When prompted (or under the service's **Environment** tab) add your secret:
+   `RANDOM_ORG_API_KEY = <your key>`. It is never committed — `.env` is
+   gitignored and `render.yaml` marks the key `sync: false`.
+4. Click **Apply / Create**. First build takes a few minutes; then you get a
+   public URL like `https://pokerfair.onrender.com`. Share it + a room code.
+
+Prefer manual setup instead of the blueprint? Create a **Web Service**, and set:
+- Build command: `pip install -r requirements.txt`
+- Start command: `gunicorn -k geventwebsocket.gunicorn.workers.GeventWebSocketWorker -w 1 --timeout 120 --bind 0.0.0.0:$PORT app:app`
+- Env vars: `RANDOM_ORG_API_KEY` (your key), `SOCKETIO_ASYNC_MODE=gevent`
+
+Caveats:
+- Keep **one worker** (`-w 1`). Multiple workers would split the in-memory
+  tables and break the timers.
+- The **free plan sleeps** after ~15 min idle (cold start ~30–60 s) and resets
+  in-memory games on restart. Fine for casual play; use a paid instance for
+  always-on. (Other hosts work too — Railway, Fly.io — same one-process rule.)
+
 ## Notes
 
 - **Play money only.** Real-money gambling requires licensing and is out of scope.

@@ -2,3 +2,9 @@ Flask>=3.0
 Flask-SocketIO>=5.3
 python-dotenv>=1.0
 simple-websocket>=1.0
+
+# Production server (Render / any host). One worker only — the app keeps game
+# state and turn-timers in memory, so it must run as a single process.
+gunicorn>=21.2
+gevent>=24.2.1
+gevent-websocket>=0.10.1

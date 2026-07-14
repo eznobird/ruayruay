@@ -1,0 +1,17 @@
+# Render blueprint. In the Render dashboard: New + → "Blueprint", point it at
+# this repo, and it will read this file. The RANDOM_ORG_API_KEY is marked
+# sync:false so you paste it (secret) in the dashboard — it is never committed.
+services:
+  - type: web
+    name: pokerfair
+    runtime: python
+    plan: free                    # free tier sleeps after ~15 min idle (cold start)
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn -k geventwebsocket.gunicorn.workers.GeventWebSocketWorker -w 1 --timeout 120 --bind 0.0.0.0:$PORT app:app
+    envVars:
+      - key: RANDOM_ORG_API_KEY   # paste your key in the dashboard (secret)
+        sync: false
+      - key: SOCKETIO_ASYNC_MODE
+        value: gevent
+      - key: PYTHON_VERSION
+        value: "3.11.9"

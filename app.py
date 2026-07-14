@@ -32,7 +32,11 @@ RANDOM_ORG_API_KEY = os.environ.get("RANDOM_ORG_API_KEY") or None
 app = Flask(__name__, static_folder="static", static_url_path="/static",
             template_folder="static")
 app.config["SECRET_KEY"] = os.environ.get("FLASK_SECRET", secrets.token_hex(16))
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
+
+# "threading" for local `python app.py`; set SOCKETIO_ASYNC_MODE=gevent in
+# production (under the gevent-websocket gunicorn worker).
+ASYNC_MODE = os.environ.get("SOCKETIO_ASYNC_MODE", "threading")
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode=ASYNC_MODE)
 
 TABLES: dict[str, Table] = {}          # room_code -> Table
 SID_ROOM: dict[str, str] = {}          # sid -> room_code
